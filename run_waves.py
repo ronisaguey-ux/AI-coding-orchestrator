@@ -110,7 +110,8 @@ def refresh_plan(box: "Box", plan_path: str) -> str:
         "cargo build --release --features 'deep parser' 2>&1 | tail -1 && "
         f"python3 {BOX_ORCH}/tools/plan_from_losses.py "
         "--binary /root/tgt-check/x86_64-unknown-linux-musl/release/rust-graph "
-        f"--root /tmp/opencode/sweep-local --corpus kotlin --out {plan_path} --min 1 2>&1 | head -3"
+        f"--root /tmp/opencode/sweep-local --corpus {os.environ.get('ORCH_PLAN_CORPUS', 'scala')} "
+        f"--out {plan_path} --min 1 2>&1 | head -3"
     )
     try:
         out = box.ssh(script, timeout=3600)
@@ -268,7 +269,7 @@ def main() -> int:
         plan_note = refresh_plan(box, BOX_PLAN)
         print(f"[wave {wave}] plan: {plan_note}", flush=True)
         script = (f"rm -f {done_file}; cd {BOX_REPO} && setsid nohup bash -c "
-                  f"'ORCH_RUN_ID={run_id} python3 {BOX_ORCH}/engine/orch_waves.py --repo {BOX_REPO} "
+                  f"'ORCH_RUN_ID={run_id} ORCH_AGY=/usr/local/bin/claude-med ORCH_CARGO_JOBS=1 IS_SANDBOX=1 python3 {BOX_ORCH}/engine/orch_waves.py --repo {BOX_REPO} "
                   f"--plan {BOX_PLAN} --lanes {args.lanes} --model {args.model} --trunk {args.trunk} "
                   f"--start-wave {wave} --max-waves 1 > /root/wave-{wave}.log 2>&1; echo $? > {done_file}' "
                   f"</dev/null >/dev/null 2>&1 &  echo launched")

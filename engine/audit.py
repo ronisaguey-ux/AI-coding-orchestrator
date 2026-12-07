@@ -55,14 +55,17 @@ SOT_TRUNCATE = 8000          # Source of Truth context
 README_TRUNCATE = 5000       # README context
 COMPACTED_FINDINGS_MAX = 6000
 
-OCULUS_DIR = "/home/roni/Roni_workspace/oculus"
-ALT_SCRIPTS_DIR = "/home/roni/Roni_workspace/alt_important_scripts"
-WEBCHAT_API_DIR = "/home/roni/Roni_workspace/webchat-api"
-TASK_FILE = "/home/roni/Roni_workspace/promptsfr/audit_prompt.md"
-README_FILE = "/home/roni/Roni_workspace/oculus/OCULUS_IMPORTANT/oculus_readme.md"
-SOT_FILE = "/home/roni/Roni_workspace/oculus/OCULUS_IMPORTANT/OCULUS_SOURCE_OF_TRUTH_7_23.md"
-GRAPH_FILE = "/home/roni/Roni_workspace/oculus/graphify-out/graph.json"
-OUTPUT_BASE = "/home/roni/Roni_workspace/audits_plans"
+# Layout comes from the environment; the defaults are the old paths so nothing changes on
+# this machine, but a fresh checkout only needs AUDIT_WORKSPACE set.
+_WORKSPACE = Path(os.environ.get("AUDIT_WORKSPACE", Path.home() / "Roni_workspace"))
+OCULUS_DIR = os.environ.get("AUDIT_OCULUS_DIR", str(_WORKSPACE / "oculus"))
+ALT_SCRIPTS_DIR = os.environ.get("AUDIT_ALT_SCRIPTS_DIR", str(_WORKSPACE / "alt_important_scripts"))
+WEBCHAT_API_DIR = os.environ.get("AUDIT_WEBCHAT_DIR", str(_WORKSPACE / "webchat-api"))
+TASK_FILE = os.environ.get("AUDIT_TASK_FILE", str(_WORKSPACE / "promptsfr" / "audit_prompt.md"))
+README_FILE = os.environ.get("AUDIT_README_FILE", str(_WORKSPACE / "oculus" / "OCULUS_IMPORTANT" / "oculus_readme.md"))
+SOT_FILE = os.environ.get("AUDIT_SOT_FILE", str(_WORKSPACE / "oculus" / "OCULUS_IMPORTANT" / "OCULUS_SOURCE_OF_TRUTH_7_23.md"))
+GRAPH_FILE = os.environ.get("AUDIT_GRAPH_FILE", str(_WORKSPACE / "oculus" / "graphify-out" / "graph.json"))
+OUTPUT_BASE = os.environ.get("AUDIT_OUTPUT_BASE", str(_WORKSPACE / "audits_plans"))
 # 2026-08-14 (user HARD RULE): label artifacts by the CURRENT date, never a
 # stale constant. The orchestrator passes the web-verified date via
 # AUDIT_VERSION; direct invocations fall back to today.
