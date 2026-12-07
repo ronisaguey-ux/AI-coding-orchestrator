@@ -146,7 +146,7 @@ def is_already_satisfied(text: str) -> bool:
 # auto-routes to whatever :free model is available; (url, model, cool_base, cool_esc, auth)
 OPENROUTER_KEY = ""
 try:
-    OPENROUTER_KEY = Path("/home/roni/.claude/openrouter.token").read_text().strip()
+    OPENROUTER_KEY = Path(os.environ.get("OPENROUTER_TOKEN_FILE", Path.home() / ".claude" / "openrouter.token")).read_text().strip()
 except Exception:
     pass
 

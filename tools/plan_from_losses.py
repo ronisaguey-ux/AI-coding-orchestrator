@@ -24,7 +24,7 @@ import re
 import subprocess
 from pathlib import Path
 
-CORPORA = ("js", "ts", "python", "rust", "kotlin")
+CORPORA = ("js", "ts", "python", "rust", "kotlin", "scala", "swift", "csharp", "java", "go")
 LOSS = re.compile(r"^loss\t(?P<path>[^\t]+)\t(?P<kind>\w+)\t(?P<detail>.*)$")
 LINE = re.compile(r"line (?P<line>\d+)")
 VALUE = re.compile(r"value (?P<value>.*?); found")
