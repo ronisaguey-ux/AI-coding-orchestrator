@@ -32,7 +32,18 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--repo", required=True, help="the repository the plan is about")
     ap.add_argument("--trunk", default="main")
     ap.add_argument("--remote", default="github")
-    ap.add_argument("--lanes", type=int, default=10)
+    ap.add_argument("--lanes", type=int, default=10,
+                    help="lane worktrees; 0 = one lane per plan step")
+    ap.add_argument("--max-parallel", type=int, default=None,
+                    help="agent processes in flight, across all lanes "
+                         f"(default {orch_agents.MAX_PARALLEL})")
+    ap.add_argument("--sandbox", choices=("auto", "required", "off"), default=None,
+                    help="cage the agent processes: auto uses the strongest tier "
+                         "this host really has, required refuses to run bare")
+    ap.add_argument("--no-network", action="store_true",
+                    help="sever the network for steps that only read and edit files")
+    ap.add_argument("--commit-gate", choices=("strict", "off"), default=None,
+                    help="enforce commit-condom's file/line budgets at commit time")
     ap.add_argument("--model", default=orch_agents.DEFAULT_MODEL)
     ap.add_argument("--worktrees", default="")
     ap.add_argument("--state", default="")
@@ -59,7 +70,11 @@ def main(argv: list[str]) -> int:
     state = Path(args.state) if args.state else plan_path.with_suffix(".state.json")
 
     lanes = asyncio.run(orch_agents.run(plan | {"steps": steps}, repo, args.trunk,
-                                        args.lanes, args.model, root, state))
+                                        args.lanes, args.model, root, state,
+                                        max_parallel=args.max_parallel,
+                                        sandbox_mode=args.sandbox,
+                                        network=not args.no_network,
+                                        gate=args.commit_gate))
     print("\n[agents] lane summary")
     for lane in lanes:
         print(f"  {lane.name:<7} done={len(lane.done):<3} failed={len(lane.failed):<3} "

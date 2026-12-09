@@ -33,8 +33,27 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+try:                                    # `engine.orch_agents` (package import)
+    from . import atomic_commit, sandbox
+except ImportError:                     # top-level (tests put engine/ on sys.path)
+    import atomic_commit                  # type: ignore[no-redef]
+    import sandbox                        # type: ignore[no-redef]
+
 AGY = os.environ.get("ORCH_AGY", str(Path.home() / ".local/bin/agy"))
 DEFAULT_MODEL = os.environ.get("ORCH_AGENT_MODEL", "gemini-4-hydrogen-medium")
+
+#: How many agent PROCESSES may run at once, across every lane. Lanes exist to
+#: isolate work, not to bound the box: `--lanes 0` gives every step its own lane.
+#: This cap is the one thing that must stay finite — each agent is a browser, a
+#: node runtime and a model call, and forty at once on 14 GB is an OOM, not a win.
+MAX_PARALLEL = int(os.environ.get("ORCH_MAX_PARALLEL", "8"))
+
+#: auto = use the strongest cage this host actually has; required = refuse to run
+#: an agent without one; off = bare (only for a trusted plan on a trusted box).
+SANDBOX_MODE = os.environ.get("ORCH_SANDBOX", "auto")
+
+#: Lanes commit through the same budgets the push proxy enforces.
+COMMIT_GATE = os.environ.get("ORCH_COMMIT_GATE", "strict")
 
 # A step is "done" when the lane says it is, and the claim is checked against the
 # worktree rather than trusted: a commit must exist on the lane's branch that was
@@ -61,6 +80,9 @@ class AgentLane:
     done: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
     log: Path | None = None
+    sandbox_tier: str = "none"
+    network: bool = True
+    commit_gate: str = COMMIT_GATE
 
     def record(self, msg: str) -> None:
         line = f"[{self.name} {time.strftime('%H:%M:%S')}] {msg}"
@@ -70,7 +92,8 @@ class AgentLane:
                 fh.write(line + "\n")
 
 
-def make_worktrees(repo: Path, count: int, trunk: str, root: Path) -> list[tuple[Path, str]]:
+def make_worktrees(repo: Path, count: int, trunk: str, root: Path,
+                   gate: str = COMMIT_GATE) -> list[tuple[Path, str]]:
     """One detached worktree + branch per lane, reusing whatever already exists.
 
     The branch name carries the run id so a second run never inherits the first
@@ -97,6 +120,8 @@ def make_worktrees(repo: Path, count: int, trunk: str, root: Path) -> list[tuple
                 raise SystemExit(f"worktree add failed for {path}")
         else:
             _git(path, "checkout", "-B", branch, trunk)
+        if gate == "strict":
+            atomic_commit.install_hook(path)
         out.append((path, branch))
     return out
 
@@ -150,70 +175,116 @@ def prompt_for(step: dict, lane: AgentLane, trunk: str) -> str:
         "(`git checkout -- <files>`) instead of leaving it in.\n\n"
         "Then commit only what this step changed: at most two files, subject "
         "`fix(<lang>): <what>` under 72 characters, and push with "
-        f"`git push github HEAD:refs/heads/orch/inbox` so the integrator can pick it up "
+        f"`git push github HEAD:refs/heads/{lane.branch}` so the integrator can pick it up "
         f"without racing the trunk. Do not merge or rebase onto {trunk} yourself.\n\n"
         "When the step is finished or abandoned, stop and say which."
     )
 
 
-async def run_lane(lane: AgentLane, state_path: Path, state_lock: asyncio.Lock) -> None:
+async def run_lane(lane: AgentLane, state_path: Path, state_lock: asyncio.Lock,
+                   sem: asyncio.Semaphore | None = None) -> None:
     lane.log = lane.worktree.parent / f"{lane.name}.log"
     for step in lane.steps:
-        fid = step.get("finding_id") or step.get("title", "")
-        lane.record(f"start {fid}")
-        before = _git(lane.worktree, "rev-parse", "HEAD").stdout.strip()
-        # Ten lanes on an eight-core box: without a job cap each build claims every
-        # core and the ten together finish slower than two serial ones.
-        env = dict(os.environ, ORCH_LANE=lane.name, ORCH_STEP=fid,
-                   CARGO_BUILD_JOBS=os.environ.get("ORCH_CARGO_JOBS", "2"))
-        proc = await asyncio.create_subprocess_exec(
-            AGY, "-p", prompt_for(step, lane, os.environ.get("ORCH_TRUNK", "main")),
-            "--model", lane.model,
-            "--dangerously-skip-permissions",
-            cwd=str(lane.worktree),
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            env=env,
-        )
-        try:
-            out, _ = await asyncio.wait_for(proc.communicate(), timeout=STEP_TIMEOUT)
-        except asyncio.TimeoutError:
-            proc.kill()
-            lane.record(f"timeout {fid} after {STEP_TIMEOUT}s")
-            lane.failed.append(fid)
-            await _mark(state_path, state_lock, fid, "timeout")
-            continue
-        text = out.decode("utf-8", "replace")
-        head = _git(lane.worktree, "rev-parse", "HEAD").stdout.strip()
-        committed = head != before
-        # Push whatever the lane committed, from the engine, so a lane that
-        # cannot push (no credentials in its sandbox) still lands its work.
-        if committed and os.environ.get("ORCH_NO_PUSH"):
-            # A box with no credentials still does the work: the commit is the
-            # evidence, and the integrator collects branches from the worktree
-            # instead of from a remote.
-            lane.record(f"green-local {fid} ({head[:8]})")
-            lane.done.append(fid)
-            await _mark(state_path, state_lock, fid, "green-local")
-            with (lane.worktree.parent / f"{lane.name}.out").open("a", encoding="utf-8") as fh:
-                fh.write(f"\n=== {fid} ===\n{text[-8000:]}\n")
-            continue
-        if committed:
-            pushed = _git(lane.worktree, "push", "github", f"{lane.branch}:refs/heads/orch/inbox", timeout=600)
-            ok_push = pushed.returncode == 0
-            if not ok_push:
-                lane.record(f"push retry {fid}: {pushed.stderr.strip()[:120]}")
-                pushed = _git(lane.worktree, "push", "github", f"{lane.branch}:refs/heads/orch/inbox", timeout=600)
-                ok_push = pushed.returncode == 0
-            lane.record(f"{'green' if ok_push else 'local-only'} {fid} ({head[:8]})")
-            (lane.done if ok_push else lane.failed).append(fid)
-            await _mark(state_path, state_lock, fid, "green" if ok_push else "committed-not-pushed")
+        if sem is not None:
+            async with sem:
+                await _run_step(lane, step, state_path, state_lock)
         else:
-            lane.record(f"no commit {fid}")
+            await _run_step(lane, step, state_path, state_lock)
+
+
+async def _run_step(lane: AgentLane, step: dict, state_path: Path,
+                    state_lock: asyncio.Lock) -> None:
+    fid = step.get("finding_id") or step.get("title", "")
+    lane.record(f"start {fid}")
+    before = _git(lane.worktree, "rev-parse", "HEAD").stdout.strip()
+    # Ten lanes on an eight-core box: without a job cap each build claims every
+    # core and the ten together finish slower than two serial ones.
+    env = dict(os.environ, ORCH_LANE=lane.name, ORCH_STEP=fid,
+               CARGO_BUILD_JOBS=os.environ.get("ORCH_CARGO_JOBS", "2"))
+    argv = [AGY, "-p", prompt_for(step, lane, os.environ.get("ORCH_TRUNK", "main")),
+            "--model", lane.model, "--dangerously-skip-permissions"]
+    try:
+        argv = sandbox.wrap(
+            argv, lane.worktree, tier=lane.sandbox_tier, allow_network=lane.network,
+            extra_rw=(str(lane.worktree.parent / f"target-{lane.name}"),))
+    except sandbox.SandboxUnavailable as error:
+        # Fail closed, loudly: the step does not run bare just because the box
+        # could not build a cage.
+        lane.record(f"sandbox refused {fid}: {error}")
+        lane.failed.append(fid)
+        await _mark(state_path, state_lock, fid, "sandbox-unavailable")
+        return
+    proc = await asyncio.create_subprocess_exec(
+        *argv,
+        cwd=str(lane.worktree),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+        env=env,
+    )
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=STEP_TIMEOUT)
+    except asyncio.TimeoutError:
+        proc.kill()
+        lane.record(f"timeout {fid} after {STEP_TIMEOUT}s")
+        lane.failed.append(fid)
+        await _mark(state_path, state_lock, fid, "timeout")
+        return
+    text = out.decode("utf-8", "replace")
+    head = _git(lane.worktree, "rev-parse", "HEAD").stdout.strip()
+    committed = head != before
+    if not committed and lane.commit_gate == "strict":
+        # The plan asked for the commit-condom to *force* atomic commits, and an
+        # agent that edits without committing leaves the whole rule unenforced.
+        # Split the dirty tree here, in the same batches the proxy would demand.
+        try:
+            subjects = atomic_commit.commit_atomic(
+                lane.worktree, f"fix: {step.get('title') or fid}")
+        except RuntimeError as error:
+            lane.record(f"atomic-commit refused {fid}: {error}")
             lane.failed.append(fid)
-            await _mark(state_path, state_lock, fid, "failed")
+            await _mark(state_path, state_lock, fid, "commit-refused")
+            return
+        if subjects:
+            head = _git(lane.worktree, "rev-parse", "HEAD").stdout.strip()
+            committed = True
+            lane.record(f"atomic {fid}: {len(subjects)} commit(s)")
+    # Push whatever the lane committed, from the engine, so a lane that
+    # cannot push (no credentials in its sandbox) still lands its work.
+    if committed and os.environ.get("ORCH_NO_PUSH"):
+        # A box with no credentials still does the work: the commit is the
+        # evidence, and the integrator collects branches from the worktree
+        # instead of from a remote.
+        lane.record(f"green-local {fid} ({head[:8]})")
+        lane.done.append(fid)
+        await _mark(state_path, state_lock, fid, "green-local")
         with (lane.worktree.parent / f"{lane.name}.out").open("a", encoding="utf-8") as fh:
             fh.write(f"\n=== {fid} ===\n{text[-8000:]}\n")
+        return
+    if committed:
+        # Each lane publishes its OWN branch. A single shared inbox ref made the
+        # second lane's push a non-fast-forward against the first lane's commit,
+        # so lanes raced for one name and all but one lost their work.
+        pushed = _git(lane.worktree, "push", "github",
+                      f"{lane.branch}:refs/heads/{lane.branch}", timeout=600)
+        ok_push = pushed.returncode == 0
+        if not ok_push:
+            lane.record(f"push retry {fid}: {pushed.stderr.strip()[:120]}")
+            pushed = _git(lane.worktree, "push", "github",
+                          f"{lane.branch}:refs/heads/{lane.branch}", timeout=600)
+            ok_push = pushed.returncode == 0
+        lane.record(f"{'green' if ok_push else 'local-only'} {fid} ({head[:8]})")
+        # A commit that could not reach the remote is still a finished step: the
+        # integrator rebases from the lane's worktree, not from a remote ref. It
+        # is called green-local so the report says which it was, not so the work
+        # gets thrown away.
+        lane.done.append(fid)
+        await _mark(state_path, state_lock, fid, "green" if ok_push else "green-local")
+    else:
+        lane.record(f"no commit {fid}")
+        lane.failed.append(fid)
+        await _mark(state_path, state_lock, fid, "failed")
+    with (lane.worktree.parent / f"{lane.name}.out").open("a", encoding="utf-8") as fh:
+        fh.write(f"\n=== {fid} ===\n{text[-8000:]}\n")
 
 
 async def _mark(state_path: Path, lock: asyncio.Lock, fid: str, status: str) -> None:
@@ -233,17 +304,43 @@ async def _mark(state_path: Path, lock: asyncio.Lock, fid: str, status: str) -> 
 
 
 async def run(plan: dict, repo: Path, trunks: str, lanes: int, model: str,
-              root: Path, state_path: Path) -> list[AgentLane]:
+              root: Path, state_path: Path, max_parallel: int | None = None,
+              sandbox_mode: str | None = None, network: bool = True,
+              gate: str | None = None) -> list[AgentLane]:
+    """Run the plan across lanes.
+
+    `lanes=0` means one lane per step — the worktree is the isolation, so the
+    number of lanes is a merge-conflict question, never a throughput cap. What
+    stays capped is the number of agent PROCESSES in flight (`max_parallel`):
+    each one is a browser-scale footprint and forty at once is an OOM, not a win.
+    """
     steps = plan.get("steps") or []
     if not steps:
         raise SystemExit("plan has no steps")
-    trees = make_worktrees(repo, lanes, trunks, root)
-    shards = shard(steps, lanes)
+    if lanes and lanes < 0:
+        raise SystemExit("--lanes must be >= 0 (0 = one lane per step)")
+    count = lanes or len(steps)
+    limit = max_parallel if max_parallel is not None else MAX_PARALLEL
+    mode = sandbox_mode if sandbox_mode is not None else SANDBOX_MODE
+    gate = gate if gate is not None else COMMIT_GATE
+
+    status = sandbox.check()
+    if mode == "required" and not status.caged:
+        raise SystemExit(f"ORCH_SANDBOX=required but no tier is available: {status.reasons}")
+    tier = status.tier if mode != "off" else "none"
+
+    trees = make_worktrees(repo, count, trunks, root, gate=gate)
+    shards = shard(steps, count)
     lock = asyncio.Lock()
-    runners = [AgentLane(f"lane{i + 1}", path, branch, model, shards[i])
+    sem = asyncio.Semaphore(max(1, limit))
+    runners = [AgentLane(f"lane{i + 1}", path, branch, model, shards[i],
+                         sandbox_tier=tier, network=network, commit_gate=gate)
                for i, (path, branch) in enumerate(trees)]
-    print(f"[agents] {len(steps)} steps over {lanes} lanes | model={model}", flush=True)
-    await asyncio.gather(*(run_lane(r, state_path, lock) for r in runners))
+    print(f"[agents] {len(steps)} steps over {count} lanes | model={model} | "
+          f"sandbox={tier} | max_parallel={limit} | gate={gate}", flush=True)
+    if not status.caged and mode != "off":
+        print(f"[agents] WARNING: no cage available — {status.reasons}", flush=True)
+    await asyncio.gather(*(run_lane(r, state_path, lock, sem) for r in runners))
     return runners
 
 
@@ -251,7 +348,7 @@ def integrate(repo: Path, lanes: list[AgentLane], trunk: str) -> list[tuple[str,
     """Rebase each lane branch onto the trunk and push, one at a time.
 
     A branch that will not rebase is reported, not forced: the lane's work stays
-    on `orch/inbox` and the trunk keeps whatever it already had.
+    on its own branch and the trunk keeps whatever it already had.
     """
     results: list[tuple[str, str]] = []
     for lane in lanes:
