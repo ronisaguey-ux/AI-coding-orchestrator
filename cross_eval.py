@@ -32,6 +32,7 @@ import time
 import random
 import asyncio
 import argparse
+import itertools
 import logging
 from datetime import datetime
 from collections import defaultdict
@@ -41,6 +42,15 @@ import aiohttp
 # standalone (python3 scripts/parallel_agent_cross_eval.py puts scripts/ on
 # sys.path, not the repo root), so prepend the repo root first.
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from pathlib import Path
+
+# The shared partitioner: the audit stage batches by lines and this stage
+# balances by lines, and both must mean the same thing by "a line".
+try:
+    from engine import loc_shard
+except ImportError:                      # repo root on sys.path, no package
+    from .engine import loc_shard        # type: ignore[no-redef]
+
 from scripts.common.secrets import load_secret, log_redacted
 from scripts.common.llm_schema import parse_findings_payload
 
@@ -1174,6 +1184,33 @@ async def synthesize_master_plan(session: aiohttp.ClientSession,
 
 
 # ─── MAIN PIPELINE ───────────────────────────────────────────────────────────
+def split_findings_loc_weighted(findings: list[dict], subagents: list[dict],
+                                repo_root: str | None = None) -> list[list[dict]]:
+    """Exclusive finding chunks, balanced by the code each finding points at.
+
+    Dividing by finding COUNT treats a line in a 12-line shim and a line in a
+    4000-line engine as the same unit of work, so one subagent gets a quick pass
+    over trivia and the next a three-hour read. Findings stay grouped by file (a
+    subagent that sees half of a file's findings cannot see the pattern in them),
+    each group is weighed by its file's size, and groups are dealt heaviest-first
+    into the least-loaded subagent.
+    """
+    root = Path(repo_root or REPO_ROOT)
+    groups = loc_shard.group_by_file(findings, lambda f: str(f.get("file") or ""))
+
+    def _group_loc(group: list[dict]) -> int:
+        path = str(group[0].get("file") or "")
+        if not path:
+            return loc_shard.UNKNOWN_LOC * len(group)
+        candidate = Path(path)
+        if not candidate.is_absolute():
+            candidate = root / path
+        return loc_shard.file_loc(candidate) + len(group) - 1
+
+    buckets = loc_shard.balance(groups, len(subagents), _group_loc)
+    return [list(itertools.chain.from_iterable(bucket)) for bucket in buckets]
+
+
 async def main():
     parser = argparse.ArgumentParser(description="Oculus Multi-Agent Cross-Evaluation & Plan Synthesizer")
     parser.add_argument("--smoke", action="store_true", help="Run a smoke test with 5 subagents on exclusive finding chunks")
@@ -1272,14 +1309,13 @@ async def main():
         subagents = subagents[:5]
         all_findings = all_findings[:15]
 
-    # FIX #3: Exclusive Chunk Assignment (Zero overlap across 150 subagents)
+    # FIX #3: exclusive chunk assignment, weighted by lines of code rather than
+    # by finding count — see split_findings_loc_weighted().
     total_f = len(all_findings)
-    chunk_size = max(1, (total_f + len(subagents) - 1) // len(subagents))
-    subagent_chunks = []
-    for i in range(len(subagents)):
-        start = i * chunk_size
-        end = min(start + chunk_size, total_f)
-        subagent_chunks.append(all_findings[start:end])
+    subagent_chunks = split_findings_loc_weighted(all_findings, subagents, REPO_ROOT)
+    total_loc = sum(len(chunk) for chunk in subagent_chunks)
+    log_message(f"[main] LOC-weighted split: {total_f} findings across "
+                f"{len(subagents)} subagents ({total_loc} findings placed)")
 
     # FIX #4: Checkpoint & Resume Support
     saved_outputs = load_state() if args.resume else []
