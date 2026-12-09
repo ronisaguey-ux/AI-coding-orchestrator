@@ -17,7 +17,13 @@ import argparse
 from datetime import datetime
 from collections import defaultdict
 from collections.abc import Iterator
+from pathlib import Path
 import ssl
+
+try:                                    # `engine.audit` (package import)
+    from . import loc_shard
+except ImportError:                     # top-level (tests put engine/ on sys.path)
+    import loc_shard                      # type: ignore[no-redef]
 
 # ─── CONFIG ───────────────────────────────────────────────────────────────
 # 08-23 fix (same class as the orchestrator 72a4b36): OmniRoute (20128) is
@@ -37,7 +43,13 @@ SEMAPHORE_LIMIT = 4          # concurrent batch pipelines
 AGENT_SEMAPHORE = None
 REQUEST_DELAY = 1.5          # seconds between request starts
 NUM_PASSES = 5               # total cross-examination passes
-BATCH_SIZE = 5               # files per LLM call
+BATCH_SIZE = 5               # files per LLM call — a ceiling, not the unit
+# The unit is lines. Five files is forty lines of constants or four thousand
+# lines of parser, and a fixed file count hands one call a coffee break and the
+# next a marathon. BATCH_SIZE stays as the hard cap on files per prompt, because
+# a batch of fifty tiny files has its own cost (per-file headers, one finding
+# budget split fifty ways); the LOC budget is what actually fills the prompt.
+BATCH_LOC = int(os.environ.get("AUDIT_BATCH_LOC", "1500"))   # lines per LLM call
 MAX_MODEL_ATTEMPTS = 15      # how many models to try per call before giving up
 CHAT_TIMEOUT_SECONDS = 60    # per-model timeout; long enough for real work, short enough to fail fast
 MAX_BACKOFF_SECONDS = 12     # cap exponential backoff between model swaps
@@ -882,17 +894,24 @@ def load_readme() -> str:
     return "[README NOT FOUND]"
 
 
-def _batch_files(files: list[str], batch_size: int) -> list[list[tuple[str, str]]]:
-    batches = []
-    current = []
-    for rel_path in files:
-        current.append((rel_path, read_file_content(rel_path)))
-        if len(current) >= batch_size:
-            batches.append(current)
-            current = []
-    if current:
-        batches.append(current)
-    return batches
+def _batch_entries(entries: list[tuple[str, str]], batch_size: int,
+                   max_loc: int | None = None) -> list[list[tuple[str, str]]]:
+    """Pack (path, content) into batches bounded by files AND lines.
+
+    Lines are the budget that matters: a batch is one prompt, and a prompt is
+    read until it is out of window. `batch_size` still caps the file count so a
+    directory of one-line stubs cannot become a single 200-file batch.
+    """
+    limit = BATCH_LOC if max_loc is None else max_loc
+    packed = loc_shard.batches(entries, limit, lambda e: loc_shard.count_loc(e[1]),
+                               max_items=batch_size)
+    return packed
+
+
+def _batch_files(files: list[str], batch_size: int = BATCH_SIZE,
+                 max_loc: int | None = None) -> list[list[tuple[str, str]]]:
+    entries = [(rel_path, read_file_content(rel_path)) for rel_path in files]
+    return _batch_entries(entries, batch_size, max_loc)
 
 
 # ─── GRAPHIFY GRAPH DATABASE ──────────────────────────────────────────────
@@ -2441,12 +2460,18 @@ async def generate_final_report(all_results: list[list[dict]]) -> str:
 
 
 # ─── MAIN ─────────────────────────────────────────────────────────────────
-def _batch_files_with_graph(files: list[str], batch_size: int, graphify) -> list[list[tuple[str, str]]]:
-    """Batch files by graph community if graphify is available."""
+def _batch_files_with_graph(files: list[str], batch_size: int, graphify,
+                            max_loc: int | None = None) -> list[list[tuple[str, str]]]:
+    """Batch files by graph community, then pack each run of files by LOC.
+
+    Community order is kept — a module's files were read together in the audit,
+    so they are batched together — but a community of forty large files no longer
+    arrives as forty prompts of one file each; it is packed by weight like
+    everything else.
+    """
     if not graphify or not graphify.has_data():
-        return _batch_files(files, batch_size)
+        return _batch_files(files, batch_size, max_loc)
     # Group files by community
-    from collections import defaultdict
     comm_map = defaultdict(list)
     for f in files:
         nodes = graphify.get_file_nodes(f)
@@ -2455,23 +2480,19 @@ def _batch_files_with_graph(files: list[str], batch_size: int, graphify) -> list
             comm_map.setdefault(comm, []).append(f)
         else:
             comm_map.setdefault(None, []).append(f)
-    # Flatten communities into batches
-    batches = []
-    current = []
-    for comm, flist in sorted(comm_map.items(), key=lambda x: (x[0] is None, x[0] if x[0] is not None else 0)):
-        for f in flist:
-            current.append((f, read_file_content(f)))
-            if len(current) >= batch_size:
-                batches.append(current)
-                current = []
-    if current:
-        batches.append(current)
-    return batches
+    # Flatten communities, then pack the flattened order by lines.
+    flattened: list[str] = []
+    for comm, flist in sorted(comm_map.items(),
+                              key=lambda x: (x[0] is None, x[0] if x[0] is not None else 0)):
+        flattened.extend(flist)
+    return _batch_files(flattened, batch_size, max_loc)
 
 # Added graph-based batching and --limit/--dry-run per steps 1098/1099
 
 
 async def main():
+    global BATCH_LOC
+
     parser = argparse.ArgumentParser(description="Oculus multi-agent rotation audit")
     parser.add_argument("--smoke", action="store_true",
                         help="Run a smoke test on first 2 batches with 1 pass")
@@ -2481,7 +2502,11 @@ async def main():
     parser.add_argument("--limit", type=int, default=4, help="Max concurrent agent LLM calls (default 4)")
     parser.add_argument("--resume", action="store_true",
                         help="Resume from existing pass/batch checkpoints")
+    parser.add_argument("--batch-loc", type=int, default=BATCH_LOC,
+                        help="Lines of code per LLM call (default %(default)s; "
+                             "files per batch stay capped at BATCH_SIZE)")
     args = parser.parse_args()
+    BATCH_LOC = args.batch_loc
 
     # If only --limit is given (no other action), just print and exit
     if args.limit is not None and not (args.smoke or args.list_models or args.dry_run or args.resume):
@@ -2577,9 +2602,9 @@ async def main():
             num_passes = NUM_PASSES
 
         if _graphify and _graphify.has_data():
-            batches = _batch_files_with_graph(files, BATCH_SIZE, _graphify)
+            batches = _batch_files_with_graph(files, BATCH_SIZE, _graphify, BATCH_LOC)
         else:
-            batches = _batch_files(files, BATCH_SIZE)
+            batches = _batch_files(files, BATCH_SIZE, BATCH_LOC)
         total_batches = len(batches)
         batch_histories = [[] for _ in batches]
 
