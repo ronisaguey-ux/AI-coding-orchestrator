@@ -14,7 +14,7 @@ import json, re
 from datetime import datetime
 
 import os
-BASE = "/home/roni/Roni_workspace/audits_plans"
+BASE = "/home/roni/Roni_workspace/security/audits/plans/audits_plans"
 REPORT = f"{BASE}/multi_agent_oculus_audit_8_27.json"
 COMPACT = f"{BASE}/master_oculus_plan_8_27_compact_first_pass.md"
 IN_PROGRESS_EXECUTOR = f"{BASE}/master_oculus_plan_9_3.md"  # superseded (see Notes)

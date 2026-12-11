@@ -26,7 +26,7 @@ def _read_plan(path: Path) -> str:
     return _read_plan._cache
 
 
-_DEFAULT_PLANS_DIR = Path(os.environ.get("OCULUS_PLANS_DIR", "/home/roni/Roni_workspace/audits_plans"))
+_DEFAULT_PLANS_DIR = Path(os.environ.get("OCULUS_PLANS_DIR", "/home/roni/Roni_workspace/security/audits/plans/audits_plans"))
 _PLAN_PATH = Path(os.environ.get("OCULUS_PLAN_PATH", str(_DEFAULT_PLANS_DIR / "master_oculus_plan_8_14.md")))
 _CACHE_PATH = Path(os.environ.get("OCULUS_PLAN_CACHE_PATH", str(_DEFAULT_PLANS_DIR / ".master_oculus_plan_8_14.cache.json")))
 
