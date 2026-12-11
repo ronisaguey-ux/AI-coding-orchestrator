@@ -712,7 +712,7 @@ def extract_files_from_readme(readme_text: str) -> list[str]:
     # Accept both the historical /mnt/extradrive prefix and the current
     # /home/roni prefix (the auto-readme-updater writes the current path).
     _path_re = re.compile(
-        r'(?:/mnt/extradrive|/home/roni)/Roni_workspace/oculus/(\S+\.(?:py|dart|yaml|jinja2|html|json|ini|md))')
+        r'(?:/mnt/extradrive|/home/roni)/Roni_workspace/security/oculus/(\S+\.(?:py|dart|yaml|jinja2|html|json|ini|md))')
     for line in readme_text.split('\n'):
         m = _path_re.search(line)
         if m:

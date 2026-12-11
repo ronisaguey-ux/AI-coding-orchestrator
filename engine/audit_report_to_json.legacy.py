@@ -9,7 +9,7 @@ import json
 import re
 import sys
 
-MD = "/home/roni/Roni_workspace/audits_plans/multi_agent_oculus_audit_8_27.md"
+MD = "/home/roni/Roni_workspace/security/audits/plans/audits_plans/multi_agent_oculus_audit_8_27.md"
 OUT = MD.replace(".md", ".json")
 
 text = open(MD, encoding="utf-8").read()
