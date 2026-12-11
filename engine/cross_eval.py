@@ -596,8 +596,8 @@ MAX_RETRIES = 5                # max retries per prompt
 # → RAM exhaustion → kernel OOM → desktop black screen (2026-08-05 incident).
 _claude_swarm_sem = None  # lazily created in main()
 
-OCULUS_DIR = "/home/roni/Roni_workspace/oculus"
-OUTPUT_BASE = "/home/roni/Roni_workspace/audits_plans"
+OCULUS_DIR = "/home/roni/Roni_workspace/security/oculus"
+OUTPUT_BASE = "/home/roni/Roni_workspace/security/audits/plans/audits_plans"
 # 2026-08-14 (user HARD RULE): label artifacts by the CURRENT date, never a
 # stale constant — master_oculus_plan_8_4.md was being overwritten on 08-14
 # with a fresh plan that still said 8_4. The orchestrator passes the
@@ -607,9 +607,9 @@ AUDIT_REPORT = f"{OUTPUT_BASE}/multi_agent_oculus_audit_{PLAN_VERSION}.md"
 # 10-05: OCULUS_IMPORTANT/ held a DRIFTED copy (and is now gone entirely), so the
 # cross-eval was cross-referencing a document that is not the constitution. The
 # real one is docs/spec/, pinned by sha256 and enforced in CI.
-SOT_FILE = "/home/roni/Roni_workspace/oculus/docs/spec/OCULUS_SOURCE_OF_TRUTH_7_23.md"
-README_FILE = "/home/roni/Roni_workspace/oculus/README.md"  # 10-05: OCULUS_IMPORTANT/ is gone; the repo README is the real one
-GRAPH_FILE = "/home/roni/Roni_workspace/oculus/graphify-out/graph.json"
+SOT_FILE = "/home/roni/Roni_workspace/security/oculus/docs/spec/OCULUS_SOURCE_OF_TRUTH_7_23.md"
+README_FILE = "/home/roni/Roni_workspace/security/oculus/README.md"  # 10-05: OCULUS_IMPORTANT/ is gone; the repo README is the real one
+GRAPH_FILE = "/home/roni/Roni_workspace/security/oculus/graphify-out/graph.json"
 MASTER_PLAN_FILE = f"{OUTPUT_BASE}/master_oculus_plan_{PLAN_VERSION}.md"
 CROSS_EVAL_STATE = f"{OUTPUT_BASE}/cross_eval_state.json"
 LOG_FILE = f"{OUTPUT_BASE}/cross_eval.log"
@@ -1560,7 +1560,7 @@ async def synthesize_master_plan(session: aiohttp.ClientSession,
                 "<<<REPLACE>>> [OCULUS_IMPORTANT/oculus_readme.md] (OLD_STRING)\n"
                 "(stale or incomplete file entries)\n"
                 "(NEW_TEXT)\n"
-                "Refresh the numbered file entries (#N. /home/roni/Roni_workspace/oculus/<rel/path> "
+                "Refresh the numbered file entries (#N. /home/roni/Roni_workspace/security/oculus/<rel/path> "
                 "with Purpose / Mechanism / I/O lines) for EVERY current source file under the repo "
                 "(excluding legacy, oculus_env, .venv, node_modules, site-packages, archive, __pycache__). "
                 "Ensure entries exist for every file this plan touched — including but not limited to: "

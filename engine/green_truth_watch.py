@@ -233,7 +233,7 @@ def main() -> int:
             w.write(msg.split("]", 1)[0] + "] " + msg.split("]", 1)[1] + "\n")
         try:
             import subprocess
-            subprocess.run(["/home/roni/Roni_workspace/oculus/scripts/tg_send.sh", msg, "phantom green auto-caught"],
+            subprocess.run(["/home/roni/Roni_workspace/security/oculus/scripts/tg_send.sh", msg, "phantom green auto-caught"],
                            capture_output=True, timeout=30)
         except Exception:
             pass
