@@ -225,18 +225,6 @@ Profiles can be selected via `ORCH_PROFILE=<name>` or the `--profile` flag:
 
 ---
 
-## Our stack
-
-Built inside our own agent stack and recommended alongside it:
-
-- [tool-call-compactor](https://github.com/ronisaguey-ux/tool-call-compactor) — one MCP entry point for the agent: grouped tools, budgeted results, a single config line.
-- [wake-condom](https://github.com/ronisaguey-ux/wake-condom) — delivers a wake into a pinned agent session, budget-checked and quiet-hours aware.
-- [commit-condom](https://github.com/ronisaguey-ux/commit-condom) — the pre-push gate these commits go through: file and line caps, conventional subjects, secret scan.
-- [free-ai](https://github.com/ronisaguey-ux/free-ai) — the fallback model lane when the paid provider is down or rate-limited.
-
-This project still runs standalone, but outside that stack you re-wire delivery, model fallback
-and the commit gate yourself.
-
 ## License
 
 MIT License. See [LICENSE](LICENSE) for details.
